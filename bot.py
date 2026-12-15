@@ -184,7 +184,15 @@ async def init_db() -> None:
             message_id INTEGER NOT NULL
         )
     """
-    await ejecutar_turso_sql([sql_peliculas, sql_usuarios, sql_admins, sql_config, sql_solicitudes, sql_avisos_permisos, sql_bienvenidas_grupos])
+    sql_bienvenidas_privados = """
+        CREATE TABLE IF NOT EXISTS bienvenidas_privados (
+            user_id TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            message_id INTEGER NOT NULL,
+            PRIMARY KEY (user_id, chat_id)
+        )
+    """
+    await ejecutar_turso_sql([sql_peliculas, sql_usuarios, sql_admins, sql_config, sql_solicitudes, sql_avisos_permisos, sql_bienvenidas_grupos, sql_bienvenidas_privados])
     try:
         await ejecutar_turso_sql(["ALTER TABLE solicitudes ADD COLUMN mensaje_id INTEGER"])
     except Exception as e:
@@ -675,6 +683,17 @@ async def detectar_bot_agregado(update: Update, context: ContextTypes.DEFAULT_TY
         logger.warning(f"No se pudo comprobar la entrada del bot en {mensaje.chat_id}: {e}")
 
 
+async def enviar_pagina_catalogo(query, text, reply_markup=None, parse_mode=None):
+    """Envía cada página como mensaje nuevo y retira los botones del mensaje anterior."""
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await query.message.reply_text(
+        text, reply_markup=reply_markup, parse_mode=parse_mode
+    )
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user and update.message:
         user_id = update.effective_user.id
@@ -715,11 +734,52 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
+        chat_id = update.effective_chat.id
+        chat_id_sql = str(chat_id)
+        user_id_sql = str(user_id).replace("'", "''")
+
+        # Reutilizar el mensaje de bienvenida ya enviado en este chat privado.
+        # Así /start no vuelve a enviar la foto como un mensaje/descarga nueva.
+        if update.effective_chat.type == "private":
+            try:
+                res_prev = await ejecutar_turso_sql([
+                    "SELECT message_id FROM bienvenidas_privados "
+                    f"WHERE user_id = '{user_id_sql}' AND chat_id = '{chat_id_sql}' LIMIT 1"
+                ])
+                filas_prev = res_prev.get("results", [])[0]["response"].get("result", {}).get("rows", [])
+                if filas_prev:
+                    message_id_prev = int(filas_prev[0][0]["value"])
+                    try:
+                        await context.bot.edit_message_reply_markup(
+                            chat_id=chat_id,
+                            message_id=message_id_prev,
+                            reply_markup=reply_markup
+                        )
+                        return
+                    except Exception as e:
+                        logger.info("El mensaje de bienvenida guardado ya no se puede reutilizar; se enviará uno nuevo: %s", e)
+            except Exception as e:
+                logger.warning("No se pudo consultar el mensaje de bienvenida guardado: %s", e)
 
         if img_url and img_url != "None":
-            await update.message.reply_photo(photo=img_url, caption=texto_final, parse_mode="Markdown", reply_markup=reply_markup)
+            mensaje_bienvenida = await update.message.reply_photo(
+                photo=img_url, caption=texto_final, parse_mode="Markdown",
+                reply_markup=reply_markup
+            )
         else:
-            await update.message.reply_text(texto_final, parse_mode="Markdown", reply_markup=reply_markup)
+            mensaje_bienvenida = await update.message.reply_text(
+                texto_final, parse_mode="Markdown", reply_markup=reply_markup
+            )
+
+        if update.effective_chat.type == "private":
+            try:
+                await ejecutar_turso_sql([
+                    "INSERT OR REPLACE INTO bienvenidas_privados "
+                    "(user_id, chat_id, message_id) "
+                    f"VALUES ('{user_id_sql}', '{chat_id_sql}', {int(mensaje_bienvenida.message_id)})"
+                ])
+            except Exception as e:
+                logger.error("No se pudo guardar el mensaje de bienvenida reutilizable: %s", e)
 
 def normalizar_mayusculas_titulo(texto: str) -> str:
     """Deja el título en formato oración: primera letra mayúscula y resto minúscula."""
@@ -1038,13 +1098,13 @@ async def mostrar_catalogo_peliculas(update: Update, context: ContextTypes.DEFAU
         reply_markup = InlineKeyboardMarkup(keyboard)
         if items_pagina:
             texto_encabezado = f"🎬 **Películas Registradas** (Pág. {pagina + 1}/{total_paginas}):\n\nSelecciona la película que deseas ver:"
-            await editar_o_enviar(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
+            await enviar_pagina_catalogo(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
         else:
-            await editar_o_enviar(query, "⚠️ No hay películas registradas todavía.", reply_markup=reply_markup)
+            await enviar_pagina_catalogo(query, "⚠️ No hay películas registradas todavía.", reply_markup=reply_markup)
     except Exception as e:
         logger.error(f"Error cargando películas: {e}", exc_info=True)
         keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="catalogo_volver_inicio")]]
-        await editar_o_enviar(query, "❌ Ocurrió un error al cargar las películas.", reply_markup=InlineKeyboardMarkup(keyboard))
+        await enviar_pagina_catalogo(query, "❌ Ocurrió un error al cargar las películas.", reply_markup=InlineKeyboardMarkup(keyboard))
 
 async def mostrar_catalogo_series(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -1094,13 +1154,13 @@ async def mostrar_catalogo_series(update: Update, context: ContextTypes.DEFAULT_
         reply_markup = InlineKeyboardMarkup(keyboard)
         if items_pagina:
             texto_encabezado = f"📺 **Series y Animes Registrados** (Pág. {pagina + 1}/{total_paginas}):\n\nSelecciona la serie o anime que deseas ver:"
-            await editar_o_enviar(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
+            await enviar_pagina_catalogo(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
         else:
-            await editar_o_enviar(query, "⚠️ No hay series o animes registrados todavía.", reply_markup=reply_markup)
+            await enviar_pagina_catalogo(query, "⚠️ No hay series o animes registrados todavía.", reply_markup=reply_markup)
     except Exception as e:
         logger.error(f"Error cargando series: {e}", exc_info=True)
         keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="catalogo_volver_inicio")]]
-        await editar_o_enviar(query, "❌ Ocurrió un error al cargar las series.", reply_markup=InlineKeyboardMarkup(keyboard))
+        await enviar_pagina_catalogo(query, "❌ Ocurrió un error al cargar las series.", reply_markup=InlineKeyboardMarkup(keyboard))
 
 async def mostrar_temporadas_serie(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
