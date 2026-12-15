@@ -100,6 +100,19 @@ async def editar_o_enviar(query, text, reply_markup=None, parse_mode=None):
                 pass
             await query.message.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
 
+
+async def enviar_pagina_catalogo(query, text, reply_markup=None, parse_mode=None):
+    """Envía cada página como mensaje nuevo y retira los botones del mensaje anterior."""
+    try:
+        await query.message.edit_reply_markup(reply_markup=None)
+    except Exception as e:
+        logger.info("No se pudieron retirar los botones de la página anterior: %s", e)
+    await query.message.reply_text(
+        text,
+        reply_markup=reply_markup,
+        parse_mode=parse_mode
+    )
+
 def get_turso_rest_url() -> str:
     url = TURSO_DATABASE_URL.strip()
     if url.startswith("libsql://"):
@@ -253,7 +266,14 @@ async def init_db() -> None:
             message_id INTEGER NOT NULL
         )
     """
-    await ejecutar_turso_sql([sql_peliculas, sql_usuarios, sql_admins, sql_config, sql_solicitudes, sql_avisos_permisos, sql_bienvenidas_grupos, sql_confirmaciones_ia])
+    sql_bienvenidas_privados = """
+        CREATE TABLE IF NOT EXISTS bienvenidas_privados (
+            user_id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            message_id INTEGER NOT NULL
+        )
+    """
+    await ejecutar_turso_sql([sql_peliculas, sql_usuarios, sql_admins, sql_config, sql_solicitudes, sql_avisos_permisos, sql_bienvenidas_grupos, sql_bienvenidas_privados, sql_confirmaciones_ia])
     try:
         await ejecutar_turso_sql(["ALTER TABLE solicitudes ADD COLUMN mensaje_id INTEGER"])
     except Exception as e:
@@ -550,50 +570,110 @@ async def detectar_bot_agregado(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_user and update.message:
-        user_id = update.effective_user.id
-        lang = await obtener_idioma_usuario(user_id)
-        
-        texto_final = TEXTOS[lang]["start"]
-        img_url = None
+    if not update.effective_user or not update.message:
+        return
 
+    user_id = update.effective_user.id
+    chat_id = update.effective_chat.id
+    lang = await obtener_idioma_usuario(user_id)
+
+    texto_final = TEXTOS[lang]["start"]
+    img_url = None
+
+    try:
+        sql_txt = "SELECT valor FROM config WHERE clave = 'bienvenida_texto'"
+        res_txt = await ejecutar_turso_sql([sql_txt])
+        r_list = res_txt.get("results", [])
+        if r_list and "response" in r_list[0]:
+            rows_txt = r_list[0]["response"].get("result", {}).get("rows", [])
+            if rows_txt and rows_txt[0] and "value" in rows_txt[0][0]:
+                texto_final = rows_txt[0][0]["value"]
+    except Exception:
+        pass
+
+    try:
+        sql_img = "SELECT valor FROM config WHERE clave = 'bienvenida_img'"
+        res_img = await ejecutar_turso_sql([sql_img])
+        r_list_img = res_img.get("results", [])
+        if r_list_img and "response" in r_list_img[0]:
+            rows_img = r_list_img[0]["response"].get("result", {}).get("rows", [])
+            if rows_img and rows_img[0] and "value" in rows_img[0][0]:
+                img_url = rows_img[0][0]["value"]
+    except Exception:
+        pass
+
+    bot_info = await context.bot.get_me()
+    keyboard = [
+        [InlineKeyboardButton("🎬 Películas", callback_data="cat_peliculas"),
+         InlineKeyboardButton("📺 Serie", callback_data="cat_series")],
+        [InlineKeyboardButton(
+            "➕ Agrégame a tu grupo",
+            url=f"https://t.me/{bot_info.username}?startgroup=true"
+        )]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    # En privado, reutiliza el mensaje de bienvenida ya enviado al usuario.
+    # Así no vuelve a descargar ni publicar la foto en cada /start.
+    if update.effective_chat.type == "private":
+        user_id_sql = str(user_id).replace("'", "''")
         try:
-            sql_txt = "SELECT valor FROM config WHERE clave = 'bienvenida_texto'"
-            res_txt = await ejecutar_turso_sql([sql_txt])
-            r_list = res_txt.get("results", [])
-            if r_list and "response" in r_list[0]:
-                rows_txt = r_list[0]["response"].get("result", {}).get("rows", [])
-                if rows_txt and rows_txt[0] and "value" in rows_txt[0][0]:
-                    texto_final = rows_txt[0][0]["value"]
-        except Exception:
-            pass
+            res_bienvenida = await ejecutar_turso_sql([
+                "SELECT chat_id, message_id FROM bienvenidas_privados "
+                f"WHERE user_id = '{user_id_sql}' LIMIT 1"
+            ])
+            filas_bienvenida = res_bienvenida.get("results", [])[0].get(
+                "response", {}
+            ).get("result", {}).get("rows", [])
+            if filas_bienvenida:
+                chat_id_guardado = int(filas_bienvenida[0][0]["value"])
+                message_id_guardado = int(filas_bienvenida[0][1]["value"])
+                try:
+                    await context.bot.edit_message_reply_markup(
+                        chat_id=chat_id_guardado,
+                        message_id=message_id_guardado,
+                        reply_markup=reply_markup
+                    )
+                except Exception as error_edicion:
+                    logger.info(
+                        "Se conserva la bienvenida privada existente del usuario %s: %s",
+                        user_id, error_edicion
+                    )
+                return
+        except Exception as error_consulta:
+            logger.warning(
+                "No se pudo consultar la bienvenida privada del usuario %s: %s",
+                user_id, error_consulta
+            )
 
+    if img_url and img_url != "None":
+        mensaje = await update.message.reply_photo(
+            photo=img_url,
+            caption=texto_final,
+            parse_mode="Markdown",
+            reply_markup=reply_markup
+        )
+    else:
+        mensaje = await update.message.reply_text(
+            texto_final,
+            parse_mode="Markdown",
+            reply_markup=reply_markup
+        )
+
+    if update.effective_chat.type == "private":
+        user_id_sql = str(user_id).replace("'", "''")
+        chat_id_sql = str(chat_id).replace("'", "''")
         try:
-            sql_img = "SELECT valor FROM config WHERE clave = 'bienvenida_img'"
-            res_img = await ejecutar_turso_sql([sql_img])
-            r_list_img = res_img.get("results", [])
-            if r_list_img and "response" in r_list_img[0]:
-                rows_img = r_list_img[0]["response"].get("result", {}).get("rows", [])
-                if rows_img and rows_img[0] and "value" in rows_img[0][0]:
-                    img_url = rows_img[0][0]["value"]
-        except Exception:
-            pass
-
-        bot_info = await context.bot.get_me()
-        keyboard = [
-            [InlineKeyboardButton("🎬 Películas", callback_data="cat_peliculas"),
-             InlineKeyboardButton("📺 Serie", callback_data="cat_series")],
-            [InlineKeyboardButton(
-                "➕ Agrégame a tu grupo",
-                url=f"https://t.me/{bot_info.username}?startgroup=true"
-            )]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-
-        if img_url and img_url != "None":
-            await update.message.reply_photo(photo=img_url, caption=texto_final, parse_mode="Markdown", reply_markup=reply_markup)
-        else:
-            await update.message.reply_text(texto_final, parse_mode="Markdown", reply_markup=reply_markup)
+            await ejecutar_turso_sql([
+                "INSERT OR REPLACE INTO bienvenidas_privados "
+                "(user_id, chat_id, message_id) "
+                f"VALUES ('{user_id_sql}', '{chat_id_sql}', {mensaje.message_id})"
+            ])
+        except Exception as error_guardado:
+            logger.warning(
+                "No se pudo guardar la bienvenida privada del usuario %s: %s",
+                user_id, error_guardado
+            )
 
 def normalizar_mayusculas_titulo(texto: str) -> str:
     """Deja el título en formato oración: primera letra mayúscula y resto minúscula."""
@@ -1138,13 +1218,13 @@ async def mostrar_catalogo_peliculas(update: Update, context: ContextTypes.DEFAU
         reply_markup = InlineKeyboardMarkup(keyboard)
         if items_pagina:
             texto_encabezado = f"🎬 **Películas y sagas registradas** (Pág. {pagina + 1}/{total_paginas}):\n\nSelecciona una película o una saga:"
-            await editar_o_enviar(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
+            await enviar_pagina_catalogo(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
         else:
-            await editar_o_enviar(query, "⚠️ No hay películas registradas todavía.", reply_markup=reply_markup)
+            await enviar_pagina_catalogo(query, "⚠️ No hay películas registradas todavía.", reply_markup=reply_markup)
     except Exception as e:
         logger.error(f"Error cargando películas: {e}", exc_info=True)
         keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="catalogo_volver_inicio")]]
-        await editar_o_enviar(query, "❌ Ocurrió un error al cargar las películas.", reply_markup=InlineKeyboardMarkup(keyboard))
+        await enviar_pagina_catalogo(query, "❌ Ocurrió un error al cargar las películas.", reply_markup=InlineKeyboardMarkup(keyboard))
 
 
 async def mostrar_peliculas_saga(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1398,13 +1478,13 @@ async def mostrar_catalogo_series(update: Update, context: ContextTypes.DEFAULT_
         reply_markup = InlineKeyboardMarkup(keyboard)
         if items_pagina:
             texto_encabezado = f"📺 **Series y Animes Registrados** (Pág. {pagina + 1}/{total_paginas}):\n\nSelecciona la serie o anime que deseas ver:"
-            await editar_o_enviar(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
+            await enviar_pagina_catalogo(query, texto_encabezado, reply_markup=reply_markup, parse_mode="Markdown")
         else:
-            await editar_o_enviar(query, "⚠️ No hay series o animes registrados todavía.", reply_markup=reply_markup)
+            await enviar_pagina_catalogo(query, "⚠️ No hay series o animes registrados todavía.", reply_markup=reply_markup)
     except Exception as e:
         logger.error(f"Error cargando series: {e}", exc_info=True)
         keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="catalogo_volver_inicio")]]
-        await editar_o_enviar(query, "❌ Ocurrió un error al cargar las series.", reply_markup=InlineKeyboardMarkup(keyboard))
+        await enviar_pagina_catalogo(query, "❌ Ocurrió un error al cargar las series.", reply_markup=InlineKeyboardMarkup(keyboard))
 
 async def mostrar_temporadas_serie(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
