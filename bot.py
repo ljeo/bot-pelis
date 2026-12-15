@@ -102,12 +102,12 @@ async def editar_o_enviar(query, text, reply_markup=None, parse_mode=None):
 
 
 async def enviar_pagina_catalogo(query, text, reply_markup=None, parse_mode=None):
-    """Envía cada página como mensaje nuevo y retira los botones del mensaje anterior."""
+    """Sustituye el mensaje anterior del catálogo por la página nueva."""
     try:
-        await query.message.edit_reply_markup(reply_markup=None)
+        await query.message.delete()
     except Exception as e:
-        logger.info("No se pudieron retirar los botones de la página anterior: %s", e)
-    await query.message.reply_text(
+        logger.info("No se pudo eliminar el mensaje anterior del catálogo: %s", e)
+    await query.message.chat.send_message(
         text,
         reply_markup=reply_markup,
         parse_mode=parse_mode
