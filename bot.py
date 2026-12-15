@@ -634,12 +634,24 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                         message_id=message_id_guardado,
                         reply_markup=reply_markup
                     )
+                    return
                 except Exception as error_edicion:
-                    logger.info(
-                        "Se conserva la bienvenida privada existente del usuario %s: %s",
+                    # Si el mensaje guardado ya no existe, elimina la referencia
+                    # obsoleta y continúa para enviar una bienvenida nueva.
+                    logger.warning(
+                        "La bienvenida privada del usuario %s ya no está disponible; se enviará otra: %s",
                         user_id, error_edicion
                     )
-                return
+                    try:
+                        await ejecutar_turso_sql([
+                            "DELETE FROM bienvenidas_privados "
+                            f"WHERE user_id = '{user_id_sql}'"
+                        ])
+                    except Exception as error_limpieza:
+                        logger.warning(
+                            "No se pudo limpiar la bienvenida obsoleta del usuario %s: %s",
+                            user_id, error_limpieza
+                        )
         except Exception as error_consulta:
             logger.warning(
                 "No se pudo consultar la bienvenida privada del usuario %s: %s",
