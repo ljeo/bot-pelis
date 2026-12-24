@@ -348,22 +348,20 @@ def serializar_entidades_telegram(entidades) -> str:
 
 
 async def ejecutar_envio_bienvenida_seguro(accion, *args, **kwargs):
-    """Si Telegram rechaza entidades o formato, reintenta el mismo envío como texto plano."""
+    """Si Telegram rechaza entidades, reintenta la bienvenida sin formato."""
+    tiene_entidades = "entities" in kwargs or "caption_entities" in kwargs
     try:
         return await accion(*args, **kwargs)
     except BadRequest as error:
-        detalle = str(error).lower()
-        errores_entidad = (
-            "entity_text_invalid",
-            "entity begins in a middle of a utf-16 symbol",
-            "can't parse entities",
-            "entities_too_long",
-        )
-        if not any(motivo in detalle for motivo in errores_entidad):
+        # Telegram puede devolver Entity_text_invalid por offsets, tipos de entidad
+        # o custom_emoji_id que ya no son válidos. Si el envío llevaba entidades,
+        # reintentar sin ellas evita que se pierda toda la bienvenida.
+        if not tiene_entidades:
             raise
 
         logger.warning(
-            "Telegram rechazó el formato de la bienvenida; se reintentará como texto plano: %s",
+            "Telegram rechazó las entidades de la bienvenida; se reintentará "
+            "el mismo envío como texto plano: %s",
             error
         )
         kwargs.pop("entities", None)
