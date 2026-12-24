@@ -1,6 +1,7 @@
 import os
 import asyncio
 import logging
+import json
 import httpx
 import re
 import secrets
@@ -9,7 +10,7 @@ from html import escape
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import threading
 from telegram.error import Forbidden
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault
+from telegram import Update, MessageEntity, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault
 from telegram.ext import (
     ApplicationBuilder,
     ContextTypes,
@@ -329,6 +330,40 @@ async def obtener_idioma_usuario(user_id: int) -> str:
         pass
     return "es"
 
+def serializar_entidades_telegram(entidades) -> str:
+    """Serializa entidades de Telegram, incluidos los emojis personalizados Premium."""
+    datos = []
+    for entidad in entidades or []:
+        item = {
+            "type": entidad.type,
+            "offset": entidad.offset,
+            "length": entidad.length
+        }
+        for campo in ("url", "language", "custom_emoji_id"):
+            valor = getattr(entidad, campo, None)
+            if valor is not None:
+                item[campo] = valor
+        datos.append(item)
+    return json.dumps(datos, ensure_ascii=False)
+
+
+async def cargar_entidades_bienvenida(context):
+    """Recupera las entidades guardadas del texto de bienvenida."""
+    try:
+        resultado = await ejecutar_turso_sql([
+            "SELECT valor FROM config WHERE clave = 'bienvenida_entities'"
+        ])
+        filas = resultado.get("results", [])[0]["response"].get("result", {}).get("rows", [])
+        if not filas or not filas[0][0].get("value"):
+            return None
+        datos = json.loads(str(filas[0][0]["value"]))
+        entidades = [MessageEntity(**item) for item in datos]
+        return entidades or None
+    except Exception as e:
+        logger.warning("No se pudieron cargar las entidades de bienvenida: %s", e)
+        return None
+
+
 async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Envía y fija la bienvenida configurada al convertirse el bot en administrador."""
     chat_id_sql = str(chat_id)
@@ -364,6 +399,8 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
         except Exception as e:
             logger.warning(f"No se pudo leer el texto de bienvenida configurado: {e}")
 
+        entidades_bienvenida = await cargar_entidades_bienvenida(context)
+
         try:
             res_img = await ejecutar_turso_sql([
                 "SELECT valor FROM config WHERE clave = 'bienvenida_img'"
@@ -381,20 +418,37 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
         reply_markup = InlineKeyboardMarkup(keyboard)
 
         if img_url and img_url != "None":
-            mensaje = await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=img_url,
-                caption=texto_final,
-                parse_mode="Markdown",
-                reply_markup=reply_markup
-            )
+            if entidades_bienvenida:
+                mensaje = await context.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=img_url,
+                    caption=texto_final,
+                    caption_entities=entidades_bienvenida,
+                    reply_markup=reply_markup
+                )
+            else:
+                mensaje = await context.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=img_url,
+                    caption=texto_final,
+                    parse_mode="Markdown",
+                    reply_markup=reply_markup
+                )
         else:
-            mensaje = await context.bot.send_message(
-                chat_id=chat_id,
-                text=texto_final,
-                parse_mode="Markdown",
-                reply_markup=reply_markup
-            )
+            if entidades_bienvenida:
+                mensaje = await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=texto_final,
+                    entities=entidades_bienvenida,
+                    reply_markup=reply_markup
+                )
+            else:
+                mensaje = await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=texto_final,
+                    parse_mode="Markdown",
+                    reply_markup=reply_markup
+                )
 
         await ejecutar_turso_sql([
             "INSERT OR REPLACE INTO bienvenidas_grupos (chat_id, message_id) "
@@ -602,6 +656,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:
         pass
 
+    entidades_bienvenida = await cargar_entidades_bienvenida(context)
+
     bot_info = await context.bot.get_me()
     keyboard = [
         [InlineKeyboardButton("🎬 Películas", callback_data="cat_peliculas"),
@@ -629,15 +685,46 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 chat_id_guardado = int(filas_bienvenida[0][0]["value"])
                 message_id_guardado = int(filas_bienvenida[0][1]["value"])
                 try:
-                    await context.bot.edit_message_reply_markup(
-                        chat_id=chat_id_guardado,
-                        message_id=message_id_guardado,
-                        reply_markup=reply_markup
-                    )
+                    if img_url and img_url != "None":
+                        if entidades_bienvenida:
+                            await context.bot.edit_message_caption(
+                                chat_id=chat_id_guardado,
+                                message_id=message_id_guardado,
+                                caption=texto_final,
+                                caption_entities=entidades_bienvenida,
+                                reply_markup=reply_markup
+                            )
+                        else:
+                            await context.bot.edit_message_caption(
+                                chat_id=chat_id_guardado,
+                                message_id=message_id_guardado,
+                                caption=texto_final,
+                                parse_mode="Markdown",
+                                reply_markup=reply_markup
+                            )
+                    else:
+                        if entidades_bienvenida:
+                            await context.bot.edit_message_text(
+                                chat_id=chat_id_guardado,
+                                message_id=message_id_guardado,
+                                text=texto_final,
+                                entities=entidades_bienvenida,
+                                reply_markup=reply_markup
+                            )
+                        else:
+                            await context.bot.edit_message_text(
+                                chat_id=chat_id_guardado,
+                                message_id=message_id_guardado,
+                                text=texto_final,
+                                parse_mode="Markdown",
+                                reply_markup=reply_markup
+                            )
                     return
                 except Exception as error_edicion:
-                    # Si el mensaje guardado ya no existe, elimina la referencia
-                    # obsoleta y continúa para enviar una bienvenida nueva.
+                    if "message is not modified" in str(error_edicion).lower():
+                        return
+                    # Si el mensaje guardado ya no existe o no se puede actualizar,
+                    # elimina la referencia obsoleta y continúa con una bienvenida nueva.
                     logger.warning(
                         "La bienvenida privada del usuario %s ya no está disponible; se enviará otra: %s",
                         user_id, error_edicion
@@ -659,18 +746,33 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
 
     if img_url and img_url != "None":
-        mensaje = await update.message.reply_photo(
-            photo=img_url,
-            caption=texto_final,
-            parse_mode="Markdown",
-            reply_markup=reply_markup
-        )
+        if entidades_bienvenida:
+            mensaje = await update.message.reply_photo(
+                photo=img_url,
+                caption=texto_final,
+                caption_entities=entidades_bienvenida,
+                reply_markup=reply_markup
+            )
+        else:
+            mensaje = await update.message.reply_photo(
+                photo=img_url,
+                caption=texto_final,
+                parse_mode="Markdown",
+                reply_markup=reply_markup
+            )
     else:
-        mensaje = await update.message.reply_text(
-            texto_final,
-            parse_mode="Markdown",
-            reply_markup=reply_markup
-        )
+        if entidades_bienvenida:
+            mensaje = await update.message.reply_text(
+                texto_final,
+                entities=entidades_bienvenida,
+                reply_markup=reply_markup
+            )
+        else:
+            mensaje = await update.message.reply_text(
+                texto_final,
+                parse_mode="Markdown",
+                reply_markup=reply_markup
+            )
 
     if update.effective_chat.type == "private":
         user_id_sql = str(user_id).replace("'", "''")
@@ -1641,7 +1743,9 @@ async def callback_menu_bienvenida(update: Update, context: ContextTypes.DEFAULT
 
     elif data == "cfg_del_texto":
         try:
-            await ejecutar_turso_sql(["DELETE FROM config WHERE clave = 'bienvenida_texto'"])
+            await ejecutar_turso_sql([
+                "DELETE FROM config WHERE clave IN ('bienvenida_texto', 'bienvenida_entities')"
+            ])
             await editar_o_enviar(query, "✅ ¡Texto personalizado eliminado! Volvió al texto por defecto.")
         except Exception:
             await editar_o_enviar(query, "❌ Error al eliminar el texto.")
@@ -1792,8 +1896,20 @@ async def manejar_captura_config(update: Update, context: ContextTypes.DEFAULT_T
         if texto_msg:
             try:
                 texto_escaped = texto_msg.replace("'", "''")
+                entidades_json = serializar_entidades_telegram(update.message.entities)
+                entidades_json_escaped = entidades_json.replace("'", "''")
                 sql = f"INSERT OR REPLACE INTO config (clave, valor) VALUES ('bienvenida_texto', '{texto_escaped}')"
-                await ejecutar_turso_sql([sql])
+                if update.message.entities:
+                    sql_entidades = (
+                        "INSERT OR REPLACE INTO config (clave, valor) "
+                        f"VALUES ('bienvenida_entities', '{entidades_json_escaped}')"
+                    )
+                    await ejecutar_turso_sql([sql, sql_entidades])
+                else:
+                    await ejecutar_turso_sql([
+                        sql,
+                        "DELETE FROM config WHERE clave = 'bienvenida_entities'"
+                    ])
                 context.user_data.pop("esperando_texto_bienvenida", None)
                 keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="cfg_volver")]]
                 await update.message.reply_text("✅ ¡Texto de bienvenida establecido correctamente con tus saltos de línea!", reply_markup=InlineKeyboardMarkup(keyboard))
