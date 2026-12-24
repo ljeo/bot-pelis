@@ -355,12 +355,6 @@ async def ejecutar_envio_bienvenida_seguro(accion, *args, **kwargs):
     except BadRequest as error:
         mensaje_error = str(error).lower()
 
-        # Editar con el mismo texto y teclado es una operación sin cambios,
-        # no un fallo de entidades. Se considera una edición ya satisfecha.
-        if "message is not modified" in mensaje_error:
-            logger.info("La bienvenida ya estaba actualizada; no hace falta editarla.")
-            return None
-
         errores_de_entidades = (
             "entity_text_invalid",
             "can't parse entities",
@@ -783,10 +777,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                             )
                     return
                 except Exception as error_edicion:
+                    # Si Telegram indica que el mensaje no cambió, no se puede asumir
+                    # que el usuario siga viendo la bienvenida correcta. Se invalida
+                    # la referencia y se envía una bienvenida nueva en este /start.
                     if "message is not modified" in str(error_edicion).lower():
-                        return
-                    # Si el mensaje guardado ya no existe o no se puede actualizar,
-                    # elimina la referencia obsoleta y continúa con una bienvenida nueva.
+                        logger.info(
+                            "La edición de bienvenida no produjo cambios; se enviará "
+                            "un mensaje nuevo para mostrarla de nuevo."
+                        )
                     logger.warning(
                         "La bienvenida privada del usuario %s ya no está disponible; se enviará otra: %s",
                         user_id, error_edicion
