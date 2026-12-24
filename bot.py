@@ -347,8 +347,38 @@ def serializar_entidades_telegram(entidades) -> str:
     return json.dumps(datos, ensure_ascii=False)
 
 
-async def cargar_entidades_bienvenida(context):
-    """Recupera las entidades guardadas del texto de bienvenida."""
+def validar_entidades_telegram(texto: str, entidades):
+    """Descarta entidades cuyos límites no coinciden con límites UTF-16 del texto."""
+    if not texto or not entidades:
+        return None
+
+    # Telegram mide offset/length en unidades UTF-16, no en índices de Python.
+    limites_utf16 = {0}
+    total_utf16 = 0
+    for caracter in texto:
+        total_utf16 += 2 if ord(caracter) > 0xFFFF else 1
+        limites_utf16.add(total_utf16)
+
+    validas = []
+    for entidad in entidades:
+        try:
+            inicio = int(entidad.offset)
+            fin = inicio + int(entidad.length)
+            if inicio >= 0 and fin > inicio and fin <= total_utf16 and inicio in limites_utf16 and fin in limites_utf16:
+                validas.append(entidad)
+            else:
+                logger.warning(
+                    "Se descartó una entidad de bienvenida con límites UTF-16 inválidos: "
+                    "tipo=%s offset=%s length=%s total=%s",
+                    entidad.type, entidad.offset, entidad.length, total_utf16
+                )
+        except (AttributeError, TypeError, ValueError):
+            logger.warning("Se descartó una entidad de bienvenida mal formada.")
+    return validas or None
+
+
+async def cargar_entidades_bienvenida(context, texto: str):
+    """Recupera y valida las entidades guardadas para el texto de bienvenida actual."""
     try:
         resultado = await ejecutar_turso_sql([
             "SELECT valor FROM config WHERE clave = 'bienvenida_entities'"
@@ -358,7 +388,7 @@ async def cargar_entidades_bienvenida(context):
             return None
         datos = json.loads(str(filas[0][0]["value"]))
         entidades = [MessageEntity(**item) for item in datos]
-        return entidades or None
+        return validar_entidades_telegram(texto, entidades)
     except Exception as e:
         logger.warning("No se pudieron cargar las entidades de bienvenida: %s", e)
         return None
@@ -399,7 +429,7 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
         except Exception as e:
             logger.warning(f"No se pudo leer el texto de bienvenida configurado: {e}")
 
-        entidades_bienvenida = await cargar_entidades_bienvenida(context)
+        entidades_bienvenida = await cargar_entidades_bienvenida(context, texto_final)
 
         try:
             res_img = await ejecutar_turso_sql([
