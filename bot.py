@@ -751,6 +751,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         except Exception:
             pass
 
+        # Recuperar entidades de Telegram para conservar los emojis Premium.
+        entidades_bienvenida = await cargar_entidades_bienvenida(context)
+
         try:
             sql_img = "SELECT valor FROM config WHERE clave = 'bienvenida_img'"
             res_img = await ejecutar_turso_sql([sql_img])
@@ -788,26 +791,58 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 if filas_prev:
                     message_id_prev = int(filas_prev[0][0]["value"])
                     try:
-                        await context.bot.edit_message_reply_markup(
-                            chat_id=chat_id,
-                            message_id=message_id_prev,
-                            reply_markup=reply_markup
-                        )
+                        if img_url and img_url != "None":
+                            if entidades_bienvenida:
+                                await context.bot.edit_message_caption(
+                                    chat_id=chat_id, message_id=message_id_prev,
+                                    caption=texto_final, caption_entities=entidades_bienvenida,
+                                    reply_markup=reply_markup
+                                )
+                            else:
+                                await context.bot.edit_message_caption(
+                                    chat_id=chat_id, message_id=message_id_prev,
+                                    caption=texto_final, parse_mode="Markdown",
+                                    reply_markup=reply_markup
+                                )
+                        else:
+                            if entidades_bienvenida:
+                                await context.bot.edit_message_text(
+                                    chat_id=chat_id, message_id=message_id_prev,
+                                    text=texto_final, entities=entidades_bienvenida,
+                                    reply_markup=reply_markup
+                                )
+                            else:
+                                await context.bot.edit_message_text(
+                                    chat_id=chat_id, message_id=message_id_prev,
+                                    text=texto_final, parse_mode="Markdown",
+                                    reply_markup=reply_markup
+                                )
                         return
                     except Exception as e:
-                        logger.info("El mensaje de bienvenida guardado ya no se puede reutilizar; se enviará uno nuevo: %s", e)
+                        logger.info("El mensaje de bienvenida guardado ya no se puede actualizar; se enviará uno nuevo: %s", e)
             except Exception as e:
                 logger.warning("No se pudo consultar el mensaje de bienvenida guardado: %s", e)
 
         if img_url and img_url != "None":
-            mensaje_bienvenida = await update.message.reply_photo(
-                photo=img_url, caption=texto_final, parse_mode="Markdown",
-                reply_markup=reply_markup
-            )
+            if entidades_bienvenida:
+                mensaje_bienvenida = await update.message.reply_photo(
+                    photo=img_url, caption=texto_final,
+                    caption_entities=entidades_bienvenida, reply_markup=reply_markup
+                )
+            else:
+                mensaje_bienvenida = await update.message.reply_photo(
+                    photo=img_url, caption=texto_final, parse_mode="Markdown",
+                    reply_markup=reply_markup
+                )
         else:
-            mensaje_bienvenida = await update.message.reply_text(
-                texto_final, parse_mode="Markdown", reply_markup=reply_markup
-            )
+            if entidades_bienvenida:
+                mensaje_bienvenida = await update.message.reply_text(
+                    texto_final, entities=entidades_bienvenida, reply_markup=reply_markup
+                )
+            else:
+                mensaje_bienvenida = await update.message.reply_text(
+                    texto_final, parse_mode="Markdown", reply_markup=reply_markup
+                )
 
         if update.effective_chat.type == "private":
             try:
