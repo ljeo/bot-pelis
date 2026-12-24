@@ -686,7 +686,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:
         pass
 
-    entidades_bienvenida = await cargar_entidades_bienvenida(context)
+    entidades_bienvenida = await cargar_entidades_bienvenida(context, texto_final)
 
     bot_info = await context.bot.get_me()
     keyboard = [
