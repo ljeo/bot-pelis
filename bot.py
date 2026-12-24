@@ -484,7 +484,7 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
                     chat_id=chat_id,
                     photo=img_url,
                     caption=texto_final,
-                    parse_mode="Markdown",
+                    parse_mode=None,
                     reply_markup=reply_markup
                 )
         else:
@@ -498,7 +498,7 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
                 mensaje = await context.bot.send_message(
                     chat_id=chat_id,
                     text=texto_final,
-                    parse_mode="Markdown",
+                    parse_mode=None,
                     reply_markup=reply_markup
                 )
 
@@ -750,7 +750,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                                 chat_id=chat_id_guardado,
                                 message_id=message_id_guardado,
                                 caption=texto_final,
-                                parse_mode="Markdown",
+                                parse_mode=None,
                                 reply_markup=reply_markup
                             )
                     else:
@@ -766,7 +766,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                                 chat_id=chat_id_guardado,
                                 message_id=message_id_guardado,
                                 text=texto_final,
-                                parse_mode="Markdown",
+                                parse_mode=None,
                                 reply_markup=reply_markup
                             )
                     return
@@ -806,7 +806,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             mensaje = await update.message.reply_photo(
                 photo=img_url,
                 caption=texto_final,
-                parse_mode="Markdown",
+                parse_mode=None,
                 reply_markup=reply_markup
             )
     else:
@@ -818,7 +818,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         else:
             mensaje = await update.message.reply_text(
                 texto_final,
-                parse_mode="Markdown",
+                parse_mode=None,
                 reply_markup=reply_markup
             )
 
