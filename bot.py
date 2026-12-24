@@ -736,9 +736,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user and update.message:
         user_id = update.effective_user.id
         lang = await obtener_idioma_usuario(user_id)
-        
+
         texto_final = TEXTOS[lang]["start"]
         img_url = None
+        entidades_final = await cargar_entidades_bienvenida(context)
 
         try:
             sql_txt = "SELECT valor FROM config WHERE clave = 'bienvenida_texto'"
@@ -748,8 +749,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 rows_txt = r_list[0]["response"].get("result", {}).get("rows", [])
                 if rows_txt and rows_txt[0] and "value" in rows_txt[0][0]:
                     texto_final = rows_txt[0][0]["value"]
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("No se pudo leer el texto de bienvenida configurado para /start: %s", e)
 
         try:
             sql_img = "SELECT valor FROM config WHERE clave = 'bienvenida_img'"
@@ -759,8 +760,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 rows_img = r_list_img[0]["response"].get("result", {}).get("rows", [])
                 if rows_img and rows_img[0] and "value" in rows_img[0][0]:
                     img_url = rows_img[0][0]["value"]
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("No se pudo leer la imagen de bienvenida configurada para /start: %s", e)
 
         bot_info = await context.bot.get_me()
         keyboard = [
@@ -776,8 +777,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id_sql = str(chat_id)
         user_id_sql = str(user_id).replace("'", "''")
 
-        # Reutilizar el mensaje de bienvenida ya enviado en este chat privado.
-        # Así /start no vuelve a enviar la foto como un mensaje/descarga nueva.
+        # Actualizar la bienvenida privada existente para que /start refleje
+        # el texto y las entidades Premium recién configuradas.
         if update.effective_chat.type == "private":
             try:
                 res_prev = await ejecutar_turso_sql([
@@ -788,26 +789,62 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 if filas_prev:
                     message_id_prev = int(filas_prev[0][0]["value"])
                     try:
-                        await context.bot.edit_message_reply_markup(
-                            chat_id=chat_id,
-                            message_id=message_id_prev,
-                            reply_markup=reply_markup
-                        )
+                        if img_url and img_url != "None":
+                            await context.bot.edit_message_caption(
+                                chat_id=chat_id,
+                                message_id=message_id_prev,
+                                caption=texto_final,
+                                caption_entities=entidades_final,
+                                parse_mode=None if entidades_final else "Markdown",
+                                reply_markup=reply_markup
+                            )
+                        else:
+                            await context.bot.edit_message_text(
+                                chat_id=chat_id,
+                                message_id=message_id_prev,
+                                text=texto_final,
+                                entities=entidades_final,
+                                parse_mode=None if entidades_final else "Markdown",
+                                reply_markup=reply_markup
+                            )
                         return
                     except Exception as e:
-                        logger.info("El mensaje de bienvenida guardado ya no se puede reutilizar; se enviará uno nuevo: %s", e)
+                        logger.info(
+                            "No se pudo actualizar la bienvenida privada anterior; se enviará una nueva: %s",
+                            e
+                        )
+                        try:
+                            await context.bot.delete_message(
+                                chat_id=chat_id,
+                                message_id=message_id_prev
+                            )
+                        except Exception:
+                            pass
             except Exception as e:
-                logger.warning("No se pudo consultar el mensaje de bienvenida guardado: %s", e)
+                logger.warning("No se pudo consultar la bienvenida privada anterior: %s", e)
 
         if img_url and img_url != "None":
-            mensaje_bienvenida = await update.message.reply_photo(
-                photo=img_url, caption=texto_final, parse_mode="Markdown",
-                reply_markup=reply_markup
-            )
+            if entidades_final:
+                mensaje_bienvenida = await update.message.reply_photo(
+                    photo=img_url,
+                    caption=texto_final,
+                    caption_entities=entidades_final,
+                    reply_markup=reply_markup
+                )
+            else:
+                mensaje_bienvenida = await update.message.reply_photo(
+                    photo=img_url, caption=texto_final, parse_mode="Markdown",
+                    reply_markup=reply_markup
+                )
         else:
-            mensaje_bienvenida = await update.message.reply_text(
-                texto_final, parse_mode="Markdown", reply_markup=reply_markup
-            )
+            if entidades_final:
+                mensaje_bienvenida = await update.message.reply_text(
+                    texto_final, entities=entidades_final, reply_markup=reply_markup
+                )
+            else:
+                mensaje_bienvenida = await update.message.reply_text(
+                    texto_final, parse_mode="Markdown", reply_markup=reply_markup
+                )
 
         if update.effective_chat.type == "private":
             try:
