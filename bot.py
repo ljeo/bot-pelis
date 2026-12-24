@@ -1,5 +1,6 @@
 import os
 import asyncio
+import json
 import logging
 import httpx
 import re
@@ -8,7 +9,7 @@ import unicodedata
 from html import escape
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import threading
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault, MessageEntity
 from telegram.ext import (
     ApplicationBuilder,
     ContextTypes,
@@ -443,6 +444,35 @@ async def obtener_idioma_usuario(user_id: int) -> str:
         pass
     return "es"
 
+def serializar_entidades_telegram(entidades) -> str:
+    """Guarda las entidades de Telegram, incluido custom_emoji_id, en JSON."""
+    datos = []
+    for entidad in entidades or []:
+        item = {"type": entidad.type, "offset": entidad.offset, "length": entidad.length}
+        for campo in ("url", "language", "custom_emoji_id"):
+            valor = getattr(entidad, campo, None)
+            if valor is not None:
+                item[campo] = valor
+        datos.append(item)
+    return json.dumps(datos, ensure_ascii=False)
+
+
+async def cargar_entidades_bienvenida(context: ContextTypes.DEFAULT_TYPE):
+    """Reconstruye las entidades de formato y emojis personalizados guardadas."""
+    try:
+        resultado = await ejecutar_turso_sql([
+            "SELECT valor FROM config WHERE clave = 'bienvenida_entities'"
+        ])
+        filas = resultado.get("results", [])[0]["response"].get("result", {}).get("rows", [])
+        if not filas or not filas[0][0].get("value"):
+            return None
+        datos = json.loads(str(filas[0][0]["value"]))
+        entidades = [MessageEntity(**item) for item in datos]
+        return entidades or None
+    except Exception as e:
+        logger.warning("No se pudieron cargar las entidades de bienvenida: %s", e)
+        return None
+
 async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Envía y fija la bienvenida configurada al convertirse el bot en administrador."""
     chat_id_sql = str(chat_id)
@@ -468,6 +498,7 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
 
         texto_final = TEXTO_BIENVENIDA_DEFAULT
         img_url = None
+        entidades_final = await cargar_entidades_bienvenida(context)
         try:
             res_txt = await ejecutar_turso_sql([
                 "SELECT valor FROM config WHERE clave = 'bienvenida_texto'"
@@ -495,20 +526,27 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
         reply_markup = InlineKeyboardMarkup(keyboard)
 
         if img_url and img_url != "None":
-            mensaje = await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=img_url,
-                caption=texto_final,
-                parse_mode="Markdown",
-                reply_markup=reply_markup
-            )
+            if entidades_final:
+                mensaje = await context.bot.send_photo(
+                    chat_id=chat_id, photo=img_url, caption=texto_final,
+                    caption_entities=entidades_final, reply_markup=reply_markup
+                )
+            else:
+                mensaje = await context.bot.send_photo(
+                    chat_id=chat_id, photo=img_url, caption=texto_final,
+                    parse_mode="Markdown", reply_markup=reply_markup
+                )
         else:
-            mensaje = await context.bot.send_message(
-                chat_id=chat_id,
-                text=texto_final,
-                parse_mode="Markdown",
-                reply_markup=reply_markup
-            )
+            if entidades_final:
+                mensaje = await context.bot.send_message(
+                    chat_id=chat_id, text=texto_final,
+                    entities=entidades_final, reply_markup=reply_markup
+                )
+            else:
+                mensaje = await context.bot.send_message(
+                    chat_id=chat_id, text=texto_final,
+                    parse_mode="Markdown", reply_markup=reply_markup
+                )
 
         await ejecutar_turso_sql([
             "INSERT OR REPLACE INTO bienvenidas_grupos (chat_id, message_id) "
@@ -1299,7 +1337,7 @@ async def callback_menu_bienvenida(update: Update, context: ContextTypes.DEFAULT
 
     elif data == "cfg_del_texto":
         try:
-            await ejecutar_turso_sql(["DELETE FROM config WHERE clave = 'bienvenida_texto'"])
+            await ejecutar_turso_sql(["DELETE FROM config WHERE clave IN ('bienvenida_texto', 'bienvenida_entities')"])
             await editar_o_enviar(query, "✅ ¡Texto personalizado eliminado! Volvió al texto por defecto.")
         except Exception:
             await editar_o_enviar(query, "❌ Error al eliminar el texto.")
@@ -1353,8 +1391,14 @@ async def manejar_captura_config(update: Update, context: ContextTypes.DEFAULT_T
         if texto_msg:
             try:
                 texto_escaped = texto_msg.replace("'", "''")
+                entidades_json = serializar_entidades_telegram(update.message.entities)
+                entidades_escaped = entidades_json.replace("'", "''")
                 sql = f"INSERT OR REPLACE INTO config (clave, valor) VALUES ('bienvenida_texto', '{texto_escaped}')"
-                await ejecutar_turso_sql([sql])
+                if update.message.entities:
+                    sql_entidades = f"INSERT OR REPLACE INTO config (clave, valor) VALUES ('bienvenida_entities', '{entidades_escaped}')"
+                else:
+                    sql_entidades = "DELETE FROM config WHERE clave = 'bienvenida_entities'"
+                await ejecutar_turso_sql([sql, sql_entidades])
                 context.user_data.pop("esperando_texto_bienvenida", None)
                 keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="cfg_volver")]]
                 await update.message.reply_text("✅ ¡Texto de bienvenida establecido correctamente con tus saltos de línea!", reply_markup=InlineKeyboardMarkup(keyboard))
