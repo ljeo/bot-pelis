@@ -9,7 +9,7 @@ import unicodedata
 from html import escape
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import threading
-from telegram.error import Forbidden
+from telegram.error import Forbidden, BadRequest
 from telegram import Update, MessageEntity, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault
 from telegram.ext import (
     ApplicationBuilder,
@@ -347,6 +347,31 @@ def serializar_entidades_telegram(entidades) -> str:
     return json.dumps(datos, ensure_ascii=False)
 
 
+async def ejecutar_envio_bienvenida_seguro(accion, *args, **kwargs):
+    """Si Telegram rechaza entidades o formato, reintenta el mismo envío como texto plano."""
+    try:
+        return await accion(*args, **kwargs)
+    except BadRequest as error:
+        detalle = str(error).lower()
+        errores_entidad = (
+            "entity_text_invalid",
+            "entity begins in a middle of a utf-16 symbol",
+            "can't parse entities",
+            "entities_too_long",
+        )
+        if not any(motivo in detalle for motivo in errores_entidad):
+            raise
+
+        logger.warning(
+            "Telegram rechazó el formato de la bienvenida; se reintentará como texto plano: %s",
+            error
+        )
+        kwargs.pop("entities", None)
+        kwargs.pop("caption_entities", None)
+        kwargs["parse_mode"] = None
+        return await accion(*args, **kwargs)
+
+
 def validar_entidades_telegram(texto: str, entidades):
     """Descarta entidades cuyos límites no coinciden con límites UTF-16 del texto."""
     if not texto or not entidades:
@@ -449,12 +474,10 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
 
         if img_url and img_url != "None":
             if entidades_bienvenida:
-                mensaje = await context.bot.send_photo(
-                    chat_id=chat_id,
-                    photo=img_url,
-                    caption=texto_final,
-                    caption_entities=entidades_bienvenida,
-                    reply_markup=reply_markup
+                mensaje = await ejecutar_envio_bienvenida_seguro(
+                    context.bot.send_photo,
+                    chat_id=chat_id, photo=img_url, caption=texto_final,
+                    caption_entities=entidades_bienvenida, reply_markup=reply_markup
                 )
             else:
                 mensaje = await context.bot.send_photo(
@@ -466,11 +489,10 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
                 )
         else:
             if entidades_bienvenida:
-                mensaje = await context.bot.send_message(
-                    chat_id=chat_id,
-                    text=texto_final,
-                    entities=entidades_bienvenida,
-                    reply_markup=reply_markup
+                mensaje = await ejecutar_envio_bienvenida_seguro(
+                    context.bot.send_message,
+                    chat_id=chat_id, text=texto_final,
+                    entities=entidades_bienvenida, reply_markup=reply_markup
                 )
             else:
                 mensaje = await context.bot.send_message(
@@ -717,11 +739,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 try:
                     if img_url and img_url != "None":
                         if entidades_bienvenida:
-                            await context.bot.edit_message_caption(
-                                chat_id=chat_id_guardado,
-                                message_id=message_id_guardado,
-                                caption=texto_final,
-                                caption_entities=entidades_bienvenida,
+                            await ejecutar_envio_bienvenida_seguro(
+                                context.bot.edit_message_caption,
+                                chat_id=chat_id_guardado, message_id=message_id_guardado,
+                                caption=texto_final, caption_entities=entidades_bienvenida,
                                 reply_markup=reply_markup
                             )
                         else:
@@ -734,11 +755,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                             )
                     else:
                         if entidades_bienvenida:
-                            await context.bot.edit_message_text(
-                                chat_id=chat_id_guardado,
-                                message_id=message_id_guardado,
-                                text=texto_final,
-                                entities=entidades_bienvenida,
+                            await ejecutar_envio_bienvenida_seguro(
+                                context.bot.edit_message_text,
+                                chat_id=chat_id_guardado, message_id=message_id_guardado,
+                                text=texto_final, entities=entidades_bienvenida,
                                 reply_markup=reply_markup
                             )
                         else:
@@ -777,11 +797,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     if img_url and img_url != "None":
         if entidades_bienvenida:
-            mensaje = await update.message.reply_photo(
-                photo=img_url,
-                caption=texto_final,
-                caption_entities=entidades_bienvenida,
-                reply_markup=reply_markup
+            mensaje = await ejecutar_envio_bienvenida_seguro(
+                update.message.reply_photo,
+                photo=img_url, caption=texto_final,
+                caption_entities=entidades_bienvenida, reply_markup=reply_markup
             )
         else:
             mensaje = await update.message.reply_photo(
@@ -792,10 +811,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
     else:
         if entidades_bienvenida:
-            mensaje = await update.message.reply_text(
-                texto_final,
-                entities=entidades_bienvenida,
-                reply_markup=reply_markup
+            mensaje = await ejecutar_envio_bienvenida_seguro(
+                update.message.reply_text,
+                texto_final, entities=entidades_bienvenida, reply_markup=reply_markup
             )
         else:
             mensaje = await update.message.reply_text(
