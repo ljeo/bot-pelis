@@ -3217,6 +3217,52 @@ async def boton_idioma(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         logger.error(f"Error cambiando idioma: {e}")
         await editar_o_enviar(query, "❌ Error changing language.")
 
+async def diagnosticar_emojis_premium(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Herramienta temporal: muestra los IDs de emojis Premium de un mensaje respondido."""
+    if not update.message or not update.effective_user:
+        return
+    if update.effective_user.id != SUPER_ADMIN_ID:
+        await update.message.reply_text("⛔ Esta comprobación solo puede usarla el dueño principal.")
+        return
+
+    mensaje = update.message.reply_to_message
+    if not mensaje:
+        await update.message.reply_text(
+            "Responde directamente al mensaje de bienvenida que contiene los emojis Premium "
+            "y escribe /diagnosticoemojis."
+        )
+        return
+
+    texto = mensaje.text or mensaje.caption or ""
+    entidades = mensaje.entities or mensaje.caption_entities or []
+    encontradas = []
+    for entidad in entidades:
+        emoji_id = getattr(entidad, "custom_emoji_id", None)
+        if not emoji_id:
+            continue
+        emoji = "emoji personalizado"
+        try:
+            inicio = int(entidad.offset) * 2
+            fin = (int(entidad.offset) + int(entidad.length)) * 2
+            emoji = texto.encode("utf-16-le")[inicio:fin].decode("utf-16-le") or emoji
+        except (UnicodeError, TypeError, ValueError):
+            pass
+        elemento = (emoji, str(emoji_id))
+        if elemento not in encontradas:
+            encontradas.append(elemento)
+
+    if not encontradas:
+        await update.message.reply_text(
+            "No encontré emojis Premium en ese mensaje. Asegúrate de responder al mensaje "
+            "original de bienvenida (no a una captura ni a una copia como texto)."
+        )
+        return
+
+    lineas = ["Emojis Premium detectados:"]
+    lineas.extend(f"{emoji} — ID: {emoji_id}" for emoji, emoji_id in encontradas)
+    await update.message.reply_text("\\n".join(lineas))
+
+
 async def agregar_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.from_user:
         return
@@ -4495,6 +4541,7 @@ def main() -> None:
     application.add_handler(CommandHandler("deladmin", quitar_admin))
     application.add_handler(CommandHandler("settings", settings_command))
     
+    application.add_handler(CommandHandler("diagnosticoemojis", diagnosticar_emojis_premium))
     application.add_handler(CommandHandler("setbienvenida", menu_bienvenida))
     application.add_handler(CallbackQueryHandler(callback_menu_bienvenida, pattern="^cfg_"))
     application.add_handler(CallbackQueryHandler(settings_callback, pattern="^set_"))
