@@ -2034,7 +2034,7 @@ async def manejar_captura_config(update: Update, context: ContextTypes.DEFAULT_T
             keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="cfg_volver")]]
             await update.message.reply_text(
                 f"✅ Emoji Premium guardado para el botón de {nombre}. "
-                "Este ajuste solo afecta a los botones del menú de bienvenida; no cambia el catálogo.",
+                "Este ajuste solo cambia el icono del botón correspondiente.",
                 reply_markup=InlineKeyboardMarkup(keyboard)
             )
         except Exception as e:
