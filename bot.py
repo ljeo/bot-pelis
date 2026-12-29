@@ -1816,7 +1816,7 @@ async def callback_menu_bienvenida(update: Update, context: ContextTypes.DEFAULT
             query,
             f"Envía ahora **un solo emoji Premium** para el botón de {nombre}. "
             "Envíalo como emoji personalizado, no como imagen. "
-            "Para cancelar, escribe /cancelar.",
+            "Si cambiaste de idea, pulsa «Volver al Menú».",
             reply_markup=InlineKeyboardMarkup(keyboard),
             parse_mode="Markdown"
         )
@@ -1852,6 +1852,7 @@ async def callback_menu_bienvenida(update: Update, context: ContextTypes.DEFAULT
     elif data == "cfg_volver":
         context.user_data.pop("esperando_foto_bienvenida", None)
         context.user_data.pop("esperando_texto_bienvenida", None)
+        context.user_data.pop("esperando_emoji_boton", None)
         keyboard = [
             [InlineKeyboardButton("🖼️ Agregar / Cambiar Foto", callback_data="cfg_set_foto")],
             [InlineKeyboardButton("📝 Agregar / Cambiar Texto", callback_data="cfg_set_texto")],
