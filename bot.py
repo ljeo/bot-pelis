@@ -425,6 +425,38 @@ async def cargar_entidades_bienvenida(context, texto: str):
         return None
 
 
+async def cargar_emojis_botones_bienvenida() -> dict:
+    """Lee por separado los emojis personalizados de los botones del menú de bienvenida."""
+    try:
+        resultado = await ejecutar_turso_sql([
+            "SELECT clave, valor FROM config WHERE clave IN "
+            "('bienvenida_boton_peliculas_emoji', 'bienvenida_boton_series_emoji')"
+        ])
+        filas = resultado.get("results", [])[0]["response"].get("result", {}).get("rows", [])
+        return {
+            str(fila[0].get("value", "")): str(fila[1].get("value", "")).strip()
+            for fila in filas if len(fila) >= 2 and fila[1].get("value")
+        }
+    except Exception as e:
+        logger.warning("No se pudieron leer los emojis de los botones de bienvenida: %s", e)
+        return {}
+
+
+async def crear_teclado_menu_bienvenida():
+    """Construye el menú principal con los emojis configurados, sin alterar los catálogos."""
+    emojis = await cargar_emojis_botones_bienvenida()
+    boton_peliculas = {"callback_data": "cat_peliculas"}
+    boton_series = {"callback_data": "cat_series"}
+    if emojis.get("bienvenida_boton_peliculas_emoji"):
+        boton_peliculas["icon_custom_emoji_id"] = emojis["bienvenida_boton_peliculas_emoji"]
+    if emojis.get("bienvenida_boton_series_emoji"):
+        boton_series["icon_custom_emoji_id"] = emojis["bienvenida_boton_series_emoji"]
+    return [
+        [InlineKeyboardButton("Películas", **boton_peliculas),
+         InlineKeyboardButton("Series", **boton_series)]
+    ]
+
+
 async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Envía y fija la bienvenida configurada al convertirse el bot en administrador."""
     chat_id_sql = str(chat_id)
@@ -472,10 +504,7 @@ async def enviar_bienvenida_grupo(chat_id: int, context: ContextTypes.DEFAULT_TY
         except Exception as e:
             logger.warning(f"No se pudo leer la imagen de bienvenida configurada: {e}")
 
-        keyboard = [[
-            InlineKeyboardButton("🎬 Películas", callback_data="cat_peliculas"),
-            InlineKeyboardButton("📺 Serie", callback_data="cat_series")
-        ]]
+        keyboard = await crear_teclado_menu_bienvenida()
         reply_markup = InlineKeyboardMarkup(keyboard)
 
         if img_url and img_url != "None":
@@ -717,14 +746,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     entidades_bienvenida = await cargar_entidades_bienvenida(context, texto_final)
 
     bot_info = await context.bot.get_me()
-    keyboard = [
-        [InlineKeyboardButton("🎬 Películas", callback_data="cat_peliculas"),
-         InlineKeyboardButton("📺 Serie", callback_data="cat_series")],
-        [InlineKeyboardButton(
-            "➕ Agrégame a tu grupo",
-            url=f"https://t.me/{bot_info.username}?startgroup=true"
-        )]
-    ]
+    keyboard = await crear_teclado_menu_bienvenida()
+    keyboard.append([InlineKeyboardButton(
+        "➕ Agrégame a tu grupo",
+        url=f"https://t.me/{bot_info.username}?startgroup=true"
+    )])
     reply_markup = InlineKeyboardMarkup(keyboard)
 
     # En privado, reutiliza el mensaje de bienvenida ya enviado al usuario.
@@ -1737,10 +1763,7 @@ async def catalogo_volver_inicio(update: Update, context: ContextTypes.DEFAULT_T
     except Exception:
         pass
 
-    keyboard = [
-        [InlineKeyboardButton("🎬 Películas", callback_data="cat_peliculas"),
-         InlineKeyboardButton("📺 Serie", callback_data="cat_series")]
-    ]
+    keyboard = await crear_teclado_menu_bienvenida()
     reply_markup = InlineKeyboardMarkup(keyboard)
 
     if img_url and img_url != "None":
@@ -1769,6 +1792,8 @@ async def menu_bienvenida(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     keyboard = [
         [InlineKeyboardButton("🖼️ Agregar / Cambiar Foto", callback_data="cfg_set_foto")],
         [InlineKeyboardButton("📝 Agregar / Cambiar Texto", callback_data="cfg_set_texto")],
+        [InlineKeyboardButton("🎬 Emoji Premium del botón Películas", callback_data="cfg_emoji_peliculas")],
+        [InlineKeyboardButton("📺 Emoji Premium del botón Series", callback_data="cfg_emoji_series")],
         [InlineKeyboardButton("🗑️ Eliminar Imagen", callback_data="cfg_del_foto"),
          InlineKeyboardButton("🗑️ Eliminar Texto", callback_data="cfg_del_texto")]
     ]
@@ -1780,7 +1805,23 @@ async def callback_menu_bienvenida(update: Update, context: ContextTypes.DEFAULT
     await query.answer()
     data = query.data
 
-    if data == "cfg_set_foto":
+    if data in ("cfg_emoji_peliculas", "cfg_emoji_series"):
+        context.user_data.pop("esperando_foto_bienvenida", None)
+        context.user_data.pop("esperando_texto_bienvenida", None)
+        clave_estado = "esperando_emoji_boton_peliculas" if data == "cfg_emoji_peliculas" else "esperando_emoji_boton_series"
+        context.user_data["esperando_emoji_boton"] = clave_estado
+        nombre = "Películas" if data == "cfg_emoji_peliculas" else "Series"
+        keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="cfg_volver")]]
+        await editar_o_enviar(
+            query,
+            f"Envía ahora **un solo emoji Premium** para el botón de {nombre}. "
+            "Envíalo como emoji personalizado, no como imagen. "
+            "Para cancelar, escribe /cancelar.",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="Markdown"
+        )
+
+    elif data == "cfg_set_foto":
         context.user_data["esperando_foto_bienvenida"] = True
         context.user_data.pop("esperando_texto_bienvenida", None)
         keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="cfg_volver")]]
@@ -1814,6 +1855,8 @@ async def callback_menu_bienvenida(update: Update, context: ContextTypes.DEFAULT
         keyboard = [
             [InlineKeyboardButton("🖼️ Agregar / Cambiar Foto", callback_data="cfg_set_foto")],
             [InlineKeyboardButton("📝 Agregar / Cambiar Texto", callback_data="cfg_set_texto")],
+            [InlineKeyboardButton("🎬 Emoji Premium del botón Películas", callback_data="cfg_emoji_peliculas")],
+            [InlineKeyboardButton("📺 Emoji Premium del botón Series", callback_data="cfg_emoji_series")],
             [InlineKeyboardButton("🗑️ Eliminar Imagen", callback_data="cfg_del_foto"),
              InlineKeyboardButton("🗑️ Eliminar Texto", callback_data="cfg_del_texto")],
             [InlineKeyboardButton("🔙 Volver a Settings", callback_data="set_main")]
@@ -1833,6 +1876,7 @@ async def manejar_captura_config(update: Update, context: ContextTypes.DEFAULT_T
     if texto_msg.startswith("/"):
         context.user_data.pop("esperando_foto_bienvenida", None)
         context.user_data.pop("esperando_texto_bienvenida", None)
+        context.user_data.pop("esperando_emoji_boton", None)
         context.user_data.pop("esperando_nombre_saga", None)
         return
 
@@ -1930,6 +1974,39 @@ async def manejar_captura_config(update: Update, context: ContextTypes.DEFAULT_T
                 "❌ No se pudo guardar la película en la saga. El archivo permanece pendiente; "
                 "revisa la migración y vuelve a intentar con /guardar."
             )
+        return
+
+    if context.user_data.get("esperando_emoji_boton"):
+        estado = context.user_data.get("esperando_emoji_boton")
+        entidades = update.message.entities or []
+        emoji_id = next(
+            (getattr(entidad, "custom_emoji_id", None) for entidad in entidades
+             if getattr(entidad, "type", None) == "custom_emoji"
+             and getattr(entidad, "custom_emoji_id", None)),
+            None
+        )
+        if not emoji_id:
+            await update.message.reply_text(
+                "⚠️ No detecté un emoji Premium. Envíame el emoji animado directamente como mensaje."
+            )
+            return
+        clave = "bienvenida_boton_peliculas_emoji" if estado == "esperando_emoji_boton_peliculas" else "bienvenida_boton_series_emoji"
+        emoji_id_sql = str(emoji_id).replace("'", "''")
+        try:
+            await ejecutar_turso_sql([
+                f"INSERT OR REPLACE INTO config (clave, valor) VALUES ('{clave}', '{emoji_id_sql}')"
+            ])
+            context.user_data.pop("esperando_emoji_boton", None)
+            nombre = "Películas" if estado == "esperando_emoji_boton_peliculas" else "Series"
+            keyboard = [[InlineKeyboardButton("🔙 Volver al Menú", callback_data="cfg_volver")]]
+            await update.message.reply_text(
+                f"✅ Emoji Premium guardado para el botón de {nombre}. "
+                "Este ajuste solo afecta a los botones del menú de bienvenida; no cambia el catálogo.",
+                reply_markup=InlineKeyboardMarkup(keyboard)
+            )
+        except Exception as e:
+            logger.error("Error guardando emoji Premium de bienvenida: %s", e, exc_info=True)
+            await update.message.reply_text("❌ No se pudo guardar el emoji Premium.")
         return
 
     if context.user_data.get("esperando_foto_bienvenida"):
@@ -3217,52 +3294,6 @@ async def boton_idioma(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         logger.error(f"Error cambiando idioma: {e}")
         await editar_o_enviar(query, "❌ Error changing language.")
 
-async def diagnosticar_emojis_premium(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Herramienta temporal: muestra los IDs de emojis Premium de un mensaje respondido."""
-    if not update.message or not update.effective_user:
-        return
-    if update.effective_user.id != SUPER_ADMIN_ID:
-        await update.message.reply_text("⛔ Esta comprobación solo puede usarla el dueño principal.")
-        return
-
-    mensaje = update.message.reply_to_message
-    if not mensaje:
-        await update.message.reply_text(
-            "Responde directamente al mensaje de bienvenida que contiene los emojis Premium "
-            "y escribe /diagnosticoemojis."
-        )
-        return
-
-    texto = mensaje.text or mensaje.caption or ""
-    entidades = mensaje.entities or mensaje.caption_entities or []
-    encontradas = []
-    for entidad in entidades:
-        emoji_id = getattr(entidad, "custom_emoji_id", None)
-        if not emoji_id:
-            continue
-        emoji = "emoji personalizado"
-        try:
-            inicio = int(entidad.offset) * 2
-            fin = (int(entidad.offset) + int(entidad.length)) * 2
-            emoji = texto.encode("utf-16-le")[inicio:fin].decode("utf-16-le") or emoji
-        except (UnicodeError, TypeError, ValueError):
-            pass
-        elemento = (emoji, str(emoji_id))
-        if elemento not in encontradas:
-            encontradas.append(elemento)
-
-    if not encontradas:
-        await update.message.reply_text(
-            "No encontré emojis Premium en ese mensaje. Asegúrate de responder al mensaje "
-            "original de bienvenida (no a una captura ni a una copia como texto)."
-        )
-        return
-
-    lineas = ["Emojis Premium detectados:"]
-    lineas.extend(f"{emoji} — ID: {emoji_id}" for emoji, emoji_id in encontradas)
-    await update.message.reply_text("\\n".join(lineas))
-
-
 async def agregar_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.from_user:
         return
@@ -4541,7 +4572,6 @@ def main() -> None:
     application.add_handler(CommandHandler("deladmin", quitar_admin))
     application.add_handler(CommandHandler("settings", settings_command))
     
-    application.add_handler(CommandHandler("diagnosticoemojis", diagnosticar_emojis_premium))
     application.add_handler(CommandHandler("setbienvenida", menu_bienvenida))
     application.add_handler(CallbackQueryHandler(callback_menu_bienvenida, pattern="^cfg_"))
     application.add_handler(CallbackQueryHandler(settings_callback, pattern="^set_"))
